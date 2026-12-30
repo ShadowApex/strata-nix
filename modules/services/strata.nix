@@ -42,7 +42,7 @@ let
   # services.strata.model names a size and this picks the by-name package carrying it and its family. The
   # engine package takes a model package rather than a string - a by-name package may only use its arguments -
   # so the choice lands here, and the family decides whether services.strata.mtp is used at all. The DSV41_*
-  # sets are not listed: v0.2.33 removed the strata-dsv41 engine, so those packages can no longer be served.
+  # sets are not listed: the engine package builds no strata-dsv41, so those packages cannot be served here.
   modelPackages = {
     QWEN4_35B_A3B_BALANCED = {
       package = "strata-model-qwen4-35b-a3b-balanced";
@@ -247,7 +247,7 @@ in
         (on a smaller one the experts that do not fit run from system RAM) and ~37 GB of disk; QWEN4_35B_A3B_ULTRA,
         the best quality of the two, wants a card of 32 GB or more and ~40 GB of disk; the older sizes
         want IQ2_XS 48 GB of RAM, IQ3_XXS 60, IQ3_S 62, Gyro-S 27.6 and Gyro-M 35 of VRAM and RAM together. The
-        DSV41_* sizes are not offered: v0.2.33 removed the strata-dsv41 engine. To serve a model package the
+        DSV41_* sizes are not offered: the engine package builds no strata-dsv41. To serve a model package the
         flake does not carry, set services.strata.package to one assembled over it.";
     };
 
@@ -418,7 +418,7 @@ in
       example = 7200;
       description = "How long the server waits for the engine to say READY before it stops waiting (the config's
         `engine_ready_s`). Null: the package's own - the server's 900, which fits every family this flake serves at
-        v0.2.34. Raise it on a slow disk; STRATA_ENGINE_READY_S in services.strata.env does the same thing, and 0
+        v0.2.46. Raise it on a slow disk; STRATA_ENGINE_READY_S in services.strata.env does the same thing, and 0
         there waits for ever. The wait only delays the first request - it never cancels the load.";
     };
 

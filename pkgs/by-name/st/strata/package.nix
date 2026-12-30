@@ -7,8 +7,9 @@
 # build carries the main `strata` engine plus `strata-device` and the two picture readers. v0.2.34 dropped
 # the Qwen4-35B-A3B shape engine strata-q4-lite: the Qwen4 builds run the main engine over the conversion
 # their model package builds (the dense GGUF, the pack, the expert profile and the draft layer), compiled at
-# the q4_lite geometry the shape's kernels are built for. The DeepSeek-V4.1-Flash binary (strata-dsv41) is
-# gone upstream: v0.2.33 has no src/dsv41, so the DSV41_* model packages can no longer be served.
+# the q4_lite geometry the shape's kernels are built for. The DeepSeek-V4.1-Flash binary (strata-dsv41) was
+# gone upstream since v0.2.33; v0.2.46 restores the source behind STRATA_BUILD_DSV41 (off by default, which
+# this package leaves off) and still has no tools/dsv41, so the DSV41_* model packages stay unserved.
 #
 #   pkgs.callPackage ./pkgs/by-name/st/strata/package.nix { backend = "hip"; hipArchs = [ "gfx1201" ]; model = pkgs.strata-model-qwen4-35b-a3b-balanced; mtp = null; }
 #
@@ -54,7 +55,7 @@ let
 
   # The repository tag. The engine's own version is a separate number, read out of engine/CMakeLists.txt
   # below and carried in BUILD.json, because that is what the server compares against a model's minimum.
-  version = "0.2.34";
+  version = "0.2.46";
 
   # A ";"-joined string is accepted too, the form CMake and the source's scripts take. The HIP list is
   # validated by the source's own engine/cmake/hip_backend.cmake: gfx1100 and gfx1201 (RX 9070 / 9070
@@ -72,7 +73,7 @@ let
     owner = "Niko1221";
     repo = "Strata";
     rev = "v${version}";
-    hash = "sha256-cC878ToEK3OT/GKUtIyPCTGm3XXs7nq9c3FB3uxks8o=";
+    hash = "sha256-rlf+sVqvUsJdxXKgMapM0fdUL9P0WsQlkJ0fOHIoWVY=";
   };
 
   # What the server imports outside the stdlib: the runtime set of terminal/requirements.txt (jinja2 chat
@@ -99,13 +100,13 @@ let
       or (throw "the model passed to the Strata package must be one of the strata-model-* packages: it carries no passthru.strata, so the assembly cannot name its files");
 
   # The Qwen4-35B-A3B family runs the main engine over its model package's conversion; the Flash-Next /
-  # Gyro families run it over their pack. v0.2.34 has no strata-q4-lite and no strata-dsv41.
+  # Gyro families run it over their pack. This build carries no strata-q4-lite and no strata-dsv41.
   family =
     let
       f = m.family or "qwen35_ista";
     in
     if f == "deepseek41" then
-      throw "Strata v0.2.33 removed the strata-dsv41 engine: the DSV41_* model packages stay in the tree but cannot be served at this version"
+      throw "this Strata package builds no strata-dsv41 engine: the DSV41_* model packages stay in the tree but cannot be served at this version"
     else
       f;
   isQwen4 = family == "qwen4";

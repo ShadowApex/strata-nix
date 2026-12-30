@@ -4,7 +4,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     # the project source is not an input: the packages fetch it themselves with pkgs.fetchFromGitHub,
-    # pinned to the v0.2.34 tag (the `version` in the engine package; the separate tools pins in
+    # pinned to the v0.2.46 tag (the `version` in the engine package; the separate tools pins in
     # pkgs/by-name/st/strata-tools/ and pkgs/by-name/st/strata-dsv41-tools/ move only when the files their
     # packs run change). To track main or bump the version, change those fetches.
   };
@@ -58,7 +58,7 @@
       # Each carries its payload description in passthru.strata.
       # The older sizes stay in the tree but are not flake outputs, so nothing builds or downloads them;
       # uncomment a line to build its payload again (the DSV41_* sets additionally need an engine with
-      # strata-dsv41, which v0.2.33 no longer has).
+      # strata-dsv41, which no package in this flake builds).
       models = {
         #strata-model-iq2-xs = pkgs.callPackage ./pkgs/by-name/st/strata-model-iq2-xs/package.nix modelArgs;
         #strata-model-q2-0 = pkgs.callPackage ./pkgs/by-name/st/strata-model-q2-0/package.nix modelArgs;
