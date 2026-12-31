@@ -302,6 +302,12 @@ let
     ];
     # as the engine stage: stdenv's default configure would run cmake with no flags
     configurePhase = "true";
+    # ncx_peer_hip_stub.cpp includes ncx_peer.hpp, which pulls in <cuda_bf16.h> - clang-only
+    # under HIP (ROCm's hip_bf16.h uses clang builtins g++ lacks). Compile this host-only
+    # stub with the HIP compiler, like the .cu files, instead of the CXX one.
+    postPatch = lib.optionalString isHip ''
+      sed -i '/^add_executable(ncx /i set_source_files_properties(''${_nc_dir}/ncx/ncx_peer_hip_stub.cpp PROPERTIES LANGUAGE HIP)' engine/src/nemochonk/hip/CMakeLists.txt
+    '';
     buildPhase = ''
       cmake -S ${nemochonkSrc} -B build -G Ninja ${builtins.concatStringsSep " " nemochonkFlags}
       ninja -C build ncx
