@@ -4,7 +4,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     # the project source is not an input: the packages fetch it themselves with pkgs.fetchFromGitHub,
-    # pinned to the v0.2.46 tag (the `version` in the engine package; the separate tools pins in
+    # pinned to the v0.2.48 tag (the `version` in the engine package; the separate tools pins in
     # pkgs/by-name/st/strata-tools/ and pkgs/by-name/st/strata-dsv41-tools/ move only when the files their
     # packs run change). To track main or bump the version, change those fetches.
   };
@@ -77,7 +77,9 @@
         strata-model-qwen4-35b-a3b-ultra = pkgs.callPackage ./pkgs/by-name/st/strata-model-qwen4-35b-a3b-ultra/package.nix qwen4ModelArgs;
         # NemoChonk needs no tools pin: the raw .strata pack ships as it is and the server converts the
         # tokenizer at start.
-        strata-model-nemochonk-nano-95b-a7b-ultra = pkgs.callPackage ./pkgs/by-name/st/strata-model-nemochonk-nano-95b-a7b-ultra/package.nix { };
+        strata-model-nemochonk-nano-95b-a7b-ultra =
+          pkgs.callPackage ./pkgs/by-name/st/strata-model-nemochonk-nano-95b-a7b-ultra/package.nix
+            { };
       };
 
       # The MTP draft layer for the Flash-Next and Gyro sizes: size-independent, pinned to the original
@@ -100,7 +102,14 @@
         model: backend:
         pkgs.callPackage ./pkgs/by-name/st/strata/package.nix {
           inherit model backend;
-          mtp = if (model.passthru.strata.family or "") == "qwen4" || (model.passthru.strata.family or "") == "nemochonk" then null else mtp;
+          mtp =
+            if
+              (model.passthru.strata.family or "") == "qwen4"
+              || (model.passthru.strata.family or "") == "nemochonk"
+            then
+              null
+            else
+              mtp;
         };
       strata = strataFor models.strata-model-qwen4-35b-a3b-balanced "hip";
       # the same assembly built for NVIDIA (CUDA): sm targets by default, see cudaArchs

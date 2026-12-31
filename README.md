@@ -1,6 +1,6 @@
 # strata-nix
 
-A Nix flake that builds [Strata](https://github.com/Niko1221/Strata) v0.2.46 — an OpenAI- and
+A Nix flake that builds [Strata](https://github.com/Niko1221/Strata) v0.2.48 — an OpenAI- and
 Anthropic-compatible model server that runs a large MoE model on one GPU plus system RAM.
 The default backend is AMD HIP (ROCm from nixpkgs; default targets `gfx1100`, `gfx1151`,
 `gfx1201` — `gfx1201` is the Radeon RX 9070 / 9070 XT). NVIDIA is supported too: build with

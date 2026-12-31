@@ -59,7 +59,7 @@ let
 
   # The repository tag. The engine's own version is a separate number, read out of engine/CMakeLists.txt
   # below and carried in BUILD.json, because that is what the server compares against a model's minimum.
-  version = "0.2.46";
+  version = "0.2.48";
 
   # A ";"-joined string is accepted too, the form CMake and the source's scripts take. The HIP list is
   # validated by the source's own engine/cmake/hip_backend.cmake: gfx1100 and gfx1201 (RX 9070 / 9070
@@ -77,7 +77,7 @@ let
     owner = "Niko1221";
     repo = "Strata";
     rev = "v${version}";
-    hash = "sha256-rlf+sVqvUsJdxXKgMapM0fdUL9P0WsQlkJ0fOHIoWVY=";
+    hash = "sha256-zjmrdaE8SzyaOGfLk3+KKNa8rjjOLh6W85WNSr0gSPg=";
   };
 
   # What the server imports outside the stdlib: the runtime set of terminal/requirements.txt (jinja2 chat
@@ -268,27 +268,26 @@ let
   # install). The main tree's own NEMOCHONK_HIP option is not used - its ncx_vision links CUDA::cudart
   # unconditionally while CUDAToolkit is skipped under HIP, so configure fails there.
   nemochonkSrc = if isHip then "engine/src/nemochonk/hip" else "engine/src/nemochonk";
-  nemochonkFlags =
-    [
-      "-DCMAKE_BUILD_TYPE=Release"
-    ]
-    ++ (
-      if isHip then
-        [
-          "-DNC_HIP_ARCH='${archString}'"
-          "-DCMAKE_HIP_COMPILER=${rocm.clr}/bin/amdclang++"
-          "-DCMAKE_PREFIX_PATH=${lib.makeSearchPath ":" rocmLibs}"
-        ]
-      else
-        [
-          "-DCMAKE_CUDA_ARCHITECTURES='${archString}'"
-          "-DCUDAToolkit_ROOT=${cuda.cudatoolkit}"
-          # the fleet tarball's $ORIGIN rpath; upstream's release packages leave it off too, and stdenv
-          # patches the store paths in through propagatedBuildInputs
-          "-DNCX_FLEET_RPATH=OFF"
-          "-DCMAKE_PREFIX_PATH=${lib.makeSearchPath ":" ([ cuda.cudatoolkit ] ++ cudaLibs)}"
-        ]
-    );
+  nemochonkFlags = [
+    "-DCMAKE_BUILD_TYPE=Release"
+  ]
+  ++ (
+    if isHip then
+      [
+        "-DNC_HIP_ARCH='${archString}'"
+        "-DCMAKE_HIP_COMPILER=${rocm.clr}/bin/amdclang++"
+        "-DCMAKE_PREFIX_PATH=${lib.makeSearchPath ":" rocmLibs}"
+      ]
+    else
+      [
+        "-DCMAKE_CUDA_ARCHITECTURES='${archString}'"
+        "-DCUDAToolkit_ROOT=${cuda.cudatoolkit}"
+        # the fleet tarball's $ORIGIN rpath; upstream's release packages leave it off too, and stdenv
+        # patches the store paths in through propagatedBuildInputs
+        "-DNCX_FLEET_RPATH=OFF"
+        "-DCMAKE_PREFIX_PATH=${lib.makeSearchPath ":" ([ cuda.cudatoolkit ] ++ cudaLibs)}"
+      ]
+  );
   nemochonkEngine = gpuStdenv.mkDerivation {
     pname = "strata-nemochonk-engine";
     inherit version src;
@@ -302,12 +301,6 @@ let
     ];
     # as the engine stage: stdenv's default configure would run cmake with no flags
     configurePhase = "true";
-    # ncx_peer_hip_stub.cpp includes ncx_peer.hpp, which pulls in <cuda_bf16.h> - clang-only
-    # under HIP (ROCm's hip_bf16.h uses clang builtins g++ lacks). Compile this host-only
-    # stub with the HIP compiler, like the .cu files, instead of the CXX one.
-    postPatch = lib.optionalString isHip ''
-      sed -i '/^add_executable(ncx /i set_source_files_properties(''${_nc_dir}/ncx/ncx_peer_hip_stub.cpp PROPERTIES LANGUAGE HIP)' engine/src/nemochonk/hip/CMakeLists.txt
-    '';
     buildPhase = ''
       cmake -S ${nemochonkSrc} -B build -G Ninja ${builtins.concatStringsSep " " nemochonkFlags}
       ninja -C build ncx
