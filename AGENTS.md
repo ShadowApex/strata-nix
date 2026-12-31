@@ -37,7 +37,7 @@ pkgs/by-name/st/strata/            # the engines and the assembly, in nixpkgs' b
 pkgs/by-name/st/strata-tools/      # the pinned Strata tools tree (terminal/tools/ + the vendored gguf-py) the packs, the Qwen4 main-route conversion and the draft-layer extract run, at its own rev
 pkgs/by-name/st/strata-dsv41-tools/  # the same at 0.2.4.2, pruned to tools/dsv41: the DeepSeek packs (kept for the unbuilt DSV41_* packages; 0.2.33 has no tools/dsv41)
 pkgs/by-name/st/strata-mtp/        # the MTP draft layer: the pinned checkpoint shards plus the extract
-pkgs/by-name/st/strata-model-<size>/  # one per size: qwen4-35b-a3b-balanced/ultra (the .strata file, PLE table, MTP sidecar - converted for the main engine at build time) and the older GGUF sizes (iq2-xs, q2-0, iq3-xxs, iq3-s, gyro-s, gyro-m, ds4-*): their GGUF files, their pack/tokenizer, their family mmproj
+pkgs/by-name/st/strata-model-<size>/  # one per size: qwen4-35b-a3b-balanced/ultra (the .strata file, PLE table, MTP sidecar - converted for the main engine at build time), nemochonk-nano-95b-a7b-ultra (the .strata pack, the DMTP5 draft shard, the raw tokenizer - no build-time conversion) and the older GGUF sizes (iq2-xs, q2-0, iq3-xxs, iq3-s, gyro-s, gyro-m, ds4-*): their GGUF files, their pack/tokenizer, their family mmproj
 modules/services/strata.nix        # the services.strata NixOS module (the service as a systemd unit)
 README.md                          # build/run/service usage, and the layout table
 ```
@@ -52,8 +52,11 @@ Python tree the server runs from (`terminal/` copied to the root), symlinks into
 stage derivations and the model package produce. With this output layout:
 
 ```text
-bin/strata            the main engine (HIP or CUDA, per backend), the exe of every config
-bin/strata-device     the device probe (--list-devices)
+bin/strata            the main engine (HIP or CUDA, per backend), the exe of every config but a
+                      NemoChonk one: that assembly names bin/strata-nemochonk (the ncx target of
+                      engine/src/nemochonk, built as its own stage) instead
+bin/strata-device     the device probe (--list-devices); every assembly links it - serve runs it beside
+                      the engine it starts
 bin/strata-server     the Python server wrapper
 bin/strata-vision     the image encoder (Strata's own vision tower), on the CPU: the fallback reader
 bin/strata-vision-hip / bin/strata-vision-cuda   the same encoder on the GPU, the reader the config names
@@ -61,12 +64,14 @@ bin/BUILD.json        the engine version, backend, arch list, model size and fam
                       hipBLASLt version actually compiled
 bin/tuning/           the hipBLASLt prompt tables matching that version, for the archs that have one (HIP only)
 etc/strata/strata.json  the config the server reads
-pack/<name>           the packed model and the tokenizer derived from its GGUF metadata (symlink); absent for qwen4
+pack/<name>           the packed model and the tokenizer derived from its GGUF metadata (symlink); absent for qwen4 and nemochonk
 main/<build>/         the qwen4 conversion (symlink into the model package): <Tier>.gguf, pack/ (with
                       tokenizer/), profile.bin, mtp/rt/ — what the qwen4 config names
-models/<name>         the pinned payload files (symlink); for qwen4 the .strata file, PLE table and MTP sidecar
-vision/               the pinned mmproj the image encoder reads (symlink); absent for qwen4
+models/<name>         the pinned payload files (symlink); for qwen4 the .strata file, PLE table and MTP sidecar,
+                      for nemochonk the .strata pack, the DMTP5 shard and the raw tokenizer/ folder
+vision/               the pinned mmproj the image encoder reads (symlink); absent for qwen4 and nemochonk
 mtp/rt                the packed MTP draft layer (symlink); absent for qwen4 (its draft layer is in main/)
+                      and nemochonk (its DMTP5 shard is in models/)
 data/expert-profile.bin
 serve/ tools/ strata_control/ strata_cli/ strata.py requirements.txt
                       the upstream terminal/ Python tree, run from the store (real copies)
@@ -90,6 +95,16 @@ serve/ tools/ strata_control/ strata_cli/ strata.py requirements.txt
 - The build is one derivation per stage so the expensive stages cache on their own. The engine and
   GPU-reader stages must stay `stdenv.mkDerivation`s with `propagatedBuildInputs = gpuLibs` (the ROCm or
   CUDA packages), which is what patches the RPATH; a `runCommand` would not.
+- The NemoChonk engine (`engine/src/nemochonk`, the `ncx` target) builds as its own stage from the
+  family's standalone CMake project — `engine/src/nemochonk/hip/` on HIP (`-DNC_HIP_ARCH`, the binary
+  `strata-nemochonk` via its OUTPUT_NAME) and `engine/src/nemochonk/` on CUDA
+  (`-DCMAKE_CUDA_ARCHITECTURES`, `-DNCX_FLEET_RPATH=OFF`, the binary `ncx`, renamed at install) — not
+  through the main project's `NEMOCHONK_HIP` option: that path's `ncx_vision` links `CUDA::cudart`
+  unconditionally, which cannot configure under HIP. Both projects read their version from
+  `engine/CMakeLists.txt`'s `project(strata VERSION ...)` themselves. The assembly links
+  `bin/strata-nemochonk` and the main engine stage's `bin/strata-device` (serve probes it beside the
+  engine it starts), stages no hipBLASLt tables (ncx links hipBLAS, not hipBLASLt) and no vision
+  binaries.
 - The pack and the draft-layer extract are not stages of the engine package at all: they live in the model
   packages and `strata-mtp`, which take a pinned `strata-tools` store path as an argument and never see the
   engine's source. Nix is input-addressed, so a stage reading `${src}/terminal/tools/iq_pack.py` re-runs over
@@ -131,11 +146,18 @@ serve/ tools/ strata_control/ strata_cli/ strata.py requirements.txt
   strips or re-adds `--kv-grow` per card it finds at start — the config names it, the server decides).
   `drafting: "off"` is what setup writes into every Qwen4 config; it is not the MTP switch (the MTP is
   the mode word `qwen4_mtp_mode`). No vision section: the model packages
-  fetch no Vision shard. A Flash-Next / Gyro config
+  fetch no Vision shard. A NemoChonk config is setup.py's `install_nemochonk` for an official pack:
+  `exe` at `bin/strata-nemochonk`, `args` with `--model <pack>`/`--ctx`/`--dmtp5 <shard>` in
+  `nemochonk_fit.pack_args`' order (ncx plans the tiers, the KV and the experts by itself and ignores
+  unknown flags, so the RAM/VRAM split and the worker count are not named —
+  `nemochonk_kind.engine_args` computes them at start), the raw tokenizer folder as `tokenizer` (the
+  server's conversion fallback writes it under /tmp at start, the store being read-only), `sampling` the
+  model card's three keys, the draft shard also as `nemochonk_dmtp5`, `drafting: "off"`, and no
+  `engine_ready_s`: the server raises its own READY window to 1800 for this family. A Flash-Next / Gyro config
   is the resident-mode shape: `--pack`/`--native`/`--ple-gguf`/`--expert-profile`/`--mtp`/`--vision` and
   the `vision` section naming the GPU reader with the CPU one as `cpu_exe`. `--rope-scale`/`--yarn` are
-  main-engine-only: the service writes no rope scaling for a qwen4 config — the model is native to
-  1048576 positions and qwen4_fit never adds rope flags for it.
+  main-engine-only: the service writes no rope scaling for a qwen4 or nemochonk config — both models are
+  native to 1048576 positions and no rope flags are ever added for them.
 - The assembly keeps the `terminal/` Python tree as real copies (`serve/ tools/ strata_control/
   strata_cli/ strata.py requirements.txt`): `serve/server.py` takes `Path(__file__).resolve().parents[1]`
   as its root, so a symlinked `serve/` would point it at the wrong store path. Only the payloads are links,
@@ -194,12 +216,14 @@ serve/ tools/ strata_control/ strata_cli/ strata.py requirements.txt
   contract the assembly reads: `size`, `packName`, `modelName`, `minEngine`, `ram`, `download`,
   `memoryNote`, `shard1`, `ple`, the `shards` store path, plus `family` — and for the GGUF lines the
   `pack`/`mmprojName`/`mmprojDir` paths, for the qwen4 line `mtpFile` and the conversion's `build`
-  (the `main/<build>/` element) and `ggufName` (`<Tier>.gguf`, what `build_of_converted_file` reads).
+  (the `main/<build>/` element) and `ggufName` (`<Tier>.gguf`, what `build_of_converted_file` reads),
+  for the nemochonk line `dmtp5File`.
   A model package with no `family` is a
   Flash-Next one. The assembly links `${model}/shards` (and `${model}/pack`, `${model}/mmproj` for the GGUF
   lines) and `${mtp}` when given, and fails the build when the engine is older than `minEngine` (setup.py's
-  `MIN_ENGINE`). It refuses an `mtp` beside a qwen4 model rather than fetching the 55 GB checkpoint extract the
-  engine never reads (the Qwen4 sidecar is in the model package), and throws for `deepseek41`. Switching size
+  `MIN_ENGINE`). It refuses an `mtp` beside a qwen4 or nemochonk model rather than fetching the 55 GB
+  checkpoint extract the engine never reads (the Qwen4 sidecar and the NemoChonk DMTP5 shard are in the
+  model packages), and throws for `deepseek41`. Switching size
   rebuilds the assembly alone: the engines, both encoders and the draft layer stay cached.
 - What differs between the model lines is written in each model package, mirroring `setup.py`'s
   `FAMILIES`/`MODELS`/`QWEN4_FAMILIES`: the repository and its pinned revision, the published file names

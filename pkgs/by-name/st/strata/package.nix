@@ -10,13 +10,17 @@
 # the q4_lite geometry the shape's kernels are built for. The DeepSeek-V4.1-Flash binary (strata-dsv41) was
 # gone upstream since v0.2.33; v0.2.46 restores the source behind STRATA_BUILD_DSV41 (off by default, which
 # this package leaves off) and still has no tools/dsv41, so the DSV41_* model packages stay unserved.
+# The NemoChonk family (Mistral 5 NemoChonk-Nano-95B-A7B, in the tree since v0.2.35) is the other shape
+# engine: the .strata pack runs on engine/src/nemochonk's ncx runtime, strata-nemochonk, built as its own
+# stage from the same sources per backend. Its model package ships the raw tokenizer folder the server
+# converts at start; it needs no draft layer (pass mtp = null) and has no picture reader.
 #
 #   pkgs.callPackage ./pkgs/by-name/st/strata/package.nix { backend = "hip"; hipArchs = [ "gfx1201" ]; model = pkgs.strata-model-qwen4-35b-a3b-balanced; mtp = null; }
 #
 # backend is "hip" (AMD, ROCm from nixpkgs, default) or "cuda" (NVIDIA, cudaPackages): it picks the
 # compiler, the GPU libraries and the architecture list (hipArchs = gfx targets, cudaArchs = sm
-# targets). model and mtp reach the config and the closure: pass mtp = null for the Qwen4 family, whose
-# draft layer ships inside its model package.
+# targets). model and mtp reach the config and the closure: pass mtp = null for the Qwen4 and NemoChonk
+# families, whose draft layers ship inside their model packages.
 
 {
   lib,
@@ -99,8 +103,9 @@ let
     model.passthru.strata
       or (throw "the model passed to the Strata package must be one of the strata-model-* packages: it carries no passthru.strata, so the assembly cannot name its files");
 
-  # The Qwen4-35B-A3B family runs the main engine over its model package's conversion; the Flash-Next /
-  # Gyro families run it over their pack. This build carries no strata-q4-lite and no strata-dsv41.
+  # The Qwen4-35B-A3B family runs the main engine over its model package's conversion; the NemoChonk
+  # family runs the strata-nemochonk engine over its pack; the Flash-Next / Gyro families run the main
+  # engine over their pack. This build carries no strata-q4-lite and no strata-dsv41.
   family =
     let
       f = m.family or "qwen35_ista";
@@ -110,6 +115,7 @@ let
     else
       f;
   isQwen4 = family == "qwen4";
+  isNemochonk = family == "nemochonk";
 
   # Refused rather than quietly dropped, so a caller who pairs a draft layer with the wrong family finds out.
   mtpLink =
@@ -117,6 +123,8 @@ let
       ""
     else if isQwen4 then
       throw "${m.size} is Qwen4-35B-A3B: its draft layer (Qwen4-35B-A3B-MTP.strata) ships inside the model package, so pass mtp = null to the Strata package"
+    else if isNemochonk then
+      throw "${m.size} is NemoChonk: its draft layer (the DMTP5 shard) ships inside the model package, so pass mtp = null to the Strata package"
     else
       ''
         mkdir -p $out/mtp
@@ -124,7 +132,9 @@ let
       '';
 
   # The context setup.py writes for the family: qwen4_fit.DEFAULT_CONTEXT for a .strata tier, the
-  # Flash-Next default otherwise. The server's own READY default (900) fits both.
+  # Flash-Next default otherwise; nemochonk_family.DEFAULT_CONTEXT is the same 131072. The server's own
+  # READY default (900) fits the main engine's families; a NemoChonk config names no engine_ready_s, and
+  # the server raises its own window to 1800 for that family.
   maxContext = 131072;
   engineReady = 900;
 
@@ -136,29 +146,31 @@ let
   mmprojName = orEmpty (m.mmprojName or null);
   mainBuild = orEmpty (m.build or null);
   mainGguf = orEmpty (m.ggufName or null);
+  dmtp5Name = orEmpty (m.dmtp5File or null);
 
   # The payload links and the staged profile, per family. Nix builds the script text rather than bash
   # testing it: a `${null}` inside a branch bash would skip is still interpolated. The expert profile is
   # copied out rather than left in the pack folder, because $out/pack is a symlink into the read-only
-  # model package and the config can only name it with --expert-profile.
+  # model package and the config can only name it with --expert-profile. NemoChonk has none of these: it
+  # runs straight off the pack under models/, with no separate pack folder, profile or draft layer.
   payloadLinks =
     (lib.optionalString isQwen4 ''
       ln -s ${model}/main $out/main
     '')
-    + (lib.optionalString (!isQwen4) ''
+    + (lib.optionalString (!isQwen4 && !isNemochonk) ''
       ln -s ${model}/pack $out/pack/${m.packName}
       mkdir -p $out/data
       cp ${src}/terminal/data/expert-profile.bin $out/data/
     '')
-    + (lib.optionalString ((m.mmprojDir or null) != null && !isQwen4) ''
+    + (lib.optionalString ((m.mmprojDir or null) != null && !isQwen4 && !isNemochonk) ''
       ln -s ${m.mmprojDir} $out/vision
     '')
     + mtpLink;
 
   # BUILD.json's picture-reader section: the keys setup.py writes for a GPU engine with a GPU reader, and
-  # the server reads vision_archs to decide whether that reader covers the card it found. The Qwen4
-  # package fetches no Vision shard, so its config names no reader.
-  buildJsonVision = lib.optionalString (!isQwen4) ''
+  # the server reads vision_archs to decide whether that reader covers the card it found. The Qwen4 and
+  # NemoChonk packages fetch no Vision shard, so their configs name no reader.
+  buildJsonVision = lib.optionalString (!isQwen4 && !isNemochonk) ''
     "vision": "gpu",
     "vision_archs": [${lib.concatStringsSep ", " (map (a: "\"${a}\"") archList)}],
     "vision_gpu": "${if isHip then "strata-vision-hip" else "strata-vision-cuda"}",
@@ -247,6 +259,57 @@ let
       done
     '';
     # stdenv patches the GPU store paths into the RPATH here, which is what the engine needs at run time
+    propagatedBuildInputs = gpuLibs;
+  };
+
+  # ---- the nemochonk engine: the .strata v3.1 pack runtime (ncx), built per backend --------------
+  # A standalone CMake project, not the main tree: on HIP the hip/ subproject builds the ncx target
+  # (OUTPUT_NAME strata-nemochonk), on CUDA the project root builds ncx (no OUTPUT_NAME, renamed at
+  # install). The main tree's own NEMOCHONK_HIP option is not used - its ncx_vision links CUDA::cudart
+  # unconditionally while CUDAToolkit is skipped under HIP, so configure fails there.
+  nemochonkSrc = if isHip then "engine/src/nemochonk/hip" else "engine/src/nemochonk";
+  nemochonkFlags =
+    [
+      "-DCMAKE_BUILD_TYPE=Release"
+    ]
+    ++ (
+      if isHip then
+        [
+          "-DNC_HIP_ARCH='${archString}'"
+          "-DCMAKE_HIP_COMPILER=${rocm.clr}/bin/amdclang++"
+          "-DCMAKE_PREFIX_PATH=${lib.makeSearchPath ":" rocmLibs}"
+        ]
+      else
+        [
+          "-DCMAKE_CUDA_ARCHITECTURES='${archString}'"
+          "-DCUDAToolkit_ROOT=${cuda.cudatoolkit}"
+          # the fleet tarball's $ORIGIN rpath; upstream's release packages leave it off too, and stdenv
+          # patches the store paths in through propagatedBuildInputs
+          "-DNCX_FLEET_RPATH=OFF"
+          "-DCMAKE_PREFIX_PATH=${lib.makeSearchPath ":" ([ cuda.cudatoolkit ] ++ cudaLibs)}"
+        ]
+    );
+  nemochonkEngine = gpuStdenv.mkDerivation {
+    pname = "strata-nemochonk-engine";
+    inherit version src;
+    nativeBuildInputs = [
+      cmake
+      ninja
+    ]
+    ++ lib.optionals (!isHip) [
+      cuda.cudatoolkit
+      cuda.cuda_nvcc
+    ];
+    # as the engine stage: stdenv's default configure would run cmake with no flags
+    configurePhase = "true";
+    buildPhase = ''
+      cmake -S ${nemochonkSrc} -B build -G Ninja ${builtins.concatStringsSep " " nemochonkFlags}
+      ninja -C build ncx
+    '';
+    installPhase = ''
+      mkdir -p $out/bin
+      install -m 755 build/${if isHip then "strata-nemochonk" else "ncx"} $out/bin/strata-nemochonk
+    '';
     propagatedBuildInputs = gpuLibs;
   };
 
@@ -383,6 +446,33 @@ let
           "engine_ready_s": @READY@
         }
       ''
+    else if isNemochonk then
+      # setup.py's install_nemochonk for an official pack: --model (the pack), --ctx and --dmtp5 (the
+      # draft shard), in nemochonk_fit.pack_args' order. ncx plans the tiers, the KV and the experts by
+      # itself at start and ignores unknown flags, so nothing else is written: the RAM/VRAM split and the
+      # worker count are computed live (nemochonk_kind.engine_args), not named here. The config names no
+      # engine_ready_s - the server raises its own READY window to 1800 for this family - and no vision
+      # section: the model package fetches no Vision shard. The tokenizer folder ships raw and the server
+      # converts it into its own writable folder at start.
+      ''
+        {
+          "exe": "@OUT@/bin/strata-nemochonk",
+          "args": [
+            "--model", "@OUT@/models/@MODEL@/@S1@",
+            "--ctx", "@MAXCTX@",
+            "--dmtp5", "@OUT@/models/@MODEL@/@DMTP5@"
+          ],
+          "cwd": "@OUT@",
+          "tokenizer": "@OUT@/models/@MODEL@/tokenizer",
+          "model_name": "@MODEL_NAME@",
+          "arch": "nemochonk",
+          "family": "nemochonk",
+          "backend": "@BACKEND@",
+          "drafting": "off",
+          "sampling": { "temperature": 1.0, "top_p": 1.0, "min_p": 0.005 },
+          "nemochonk_dmtp5": "@OUT@/models/@MODEL@/@DMTP5@"
+        }
+      ''
     else
       # setup.py's config shape for the low-RAM resident mode: the experts the GPU does not hold live in
       # RAM, the PLE n-gram table stays on disk, and the KV cache is int8 at the full context. Images
@@ -430,19 +520,22 @@ runCommand "strata-${m.size}-${version}-${backendName}"
       description = "The Strata ${backendName} engine (${archString}), the Python server and the image encoders, with the ${m.size} model (~${m.download} GB)${
         if isQwen4 then
           ": its .strata file, PLE table and MTP sidecar, converted for the main engine at build time"
+        else if isNemochonk then
+          ": its .strata pack and the DMTP5 draft shard, served by the strata-nemochonk engine"
         else
           ": its pack, the MTP draft layer (~55 GB) and the mmproj vision encoder (~0.9 GB)"
       }: the assembly of the stage derivations above and the model package, whose closure is the whole package";
       homepage = "https://github.com/Niko1221/Strata";
       license = licenses.mit;
       platforms = [ "x86_64-linux" ];
-      # `nix run .#strata -- --help` prints the engine's usage without a GPU
-      mainProgram = "strata";
+      # `nix run .#strata -- --help` prints the engine's usage without a GPU; ncx answers --version /
+      # --serve / --info but has no --help, so the nemochonk assembly names its own program
+      mainProgram = if isNemochonk then "strata-nemochonk" else "strata";
     };
     # the compile stages on their own, so a version bump can be checked without the model downloads
     # (nix build .#strata.passthru.engine)
     passthru = {
-      inherit engine;
+      inherit engine nemochonkEngine;
       vision = visionBin;
       visionGpu = visionGpu;
       inherit model mtp;
@@ -455,11 +548,18 @@ runCommand "strata-${m.size}-${version}-${backendName}"
     cp -a ${src}/terminal/serve ${src}/terminal/tools ${src}/terminal/strata_control ${src}/terminal/strata_cli ${src}/terminal/strata.py ${src}/terminal/requirements.txt $out/
     ln -s ${model}/shards $out/models/${m.size}
     ${payloadLinks}
-    ln -s ${engine}/bin/strata $out/bin/strata
+    ${lib.optionalString (!isNemochonk) ''
+      ln -s ${engine}/bin/strata $out/bin/strata
+    ''}
+    ${lib.optionalString isNemochonk ''
+      ln -s ${nemochonkEngine}/bin/strata-nemochonk $out/bin/strata-nemochonk
+    ''}
+    # the device probe comes from the engine stage for every family: serve's HIP ordinal detection runs
+    # strata-device beside the engine it starts (Path(exe).with_name("strata-device"))
     ln -s ${engine}/bin/strata-device $out/bin/strata-device
-    # only the families with an mmproj have a picture reader to link: a Qwen4 tier names none, and the
-    # GPU reader's BLAS library would ride along in a package that can never start it.
-    ${lib.optionalString (!isQwen4) ''
+    # only the families with an mmproj have a picture reader to link: a Qwen4 or NemoChonk package names
+    # none, and the GPU reader's BLAS library would ride along in a package that can never start it.
+    ${lib.optionalString (!isQwen4 && !isNemochonk) ''
       ln -s ${visionBin}/bin/strata-vision $out/bin/strata-vision
       ln -s ${visionGpu}/bin/${visionGpuName} $out/bin/${visionGpuName}
     ''}
@@ -467,7 +567,7 @@ runCommand "strata-${m.size}-${version}-${backendName}"
     cat > $out/etc/strata/strata.json <<'EOF'
     ${configJson}
     EOF
-    sed -i -e "s|@OUT@|$out|" -e "s|@MODEL@|${m.size}|" -e "s|@PACK@|${m.packName or m.size}|" -e "s|@MODEL_NAME@|${m.modelName}|" -e "s|@S1@|${shard1}|" -e "s|@PLE@|${plePath}|" -e "s|@BUILD@|${mainBuild}|" -e "s|@GGUF@|${mainGguf}|" -e "s|@MMPROJ@|${mmprojName}|" -e "s|@MAXCTX@|${toString maxContext}|" -e "s|@READY@|${toString engineReady}|" -e "s|@BACKEND@|${backendName}|" $out/etc/strata/strata.json
+    sed -i -e "s|@OUT@|$out|" -e "s|@MODEL@|${m.size}|" -e "s|@PACK@|${m.packName or m.size}|" -e "s|@MODEL_NAME@|${m.modelName}|" -e "s|@S1@|${shard1}|" -e "s|@PLE@|${plePath}|" -e "s|@BUILD@|${mainBuild}|" -e "s|@GGUF@|${mainGguf}|" -e "s|@MMPROJ@|${mmprojName}|" -e "s|@DMTP5@|${dmtp5Name}|" -e "s|@MAXCTX@|${toString maxContext}|" -e "s|@READY@|${toString engineReady}|" -e "s|@BACKEND@|${backendName}|" $out/etc/strata/strata.json
     # "version" is the engine's own number, read out of the source it was built from rather than this
     # package's version, because the two move apart. setup.py compares it against a model's minimum and
     # reads up to four components.
@@ -486,7 +586,7 @@ runCommand "strata-${m.size}-${version}-${backendName}"
       "model": "${m.size}",
       "family": "${family}",
       ${buildJsonVision}
-      "engine": "strata"
+      "engine": "${if isNemochonk then "strata-nemochonk" else "strata"}"
     }
     EOF
     sed -i "s|@ENGINE_VERSION@|$engineVersion|" $out/bin/BUILD.json
@@ -494,8 +594,8 @@ runCommand "strata-${m.size}-${version}-${backendName}"
     # own staging script reads the version from the headers built against and copies only matching tables.
     # Keep them out of the engine derivation: bin/strata is a symlink, so the engine's search beside the
     # executable it was started as resolves into the engine stage's bin, and tables there would silently turn
-    # one on.
-    ${lib.optionalString isHip ''
+    # one on. NemoChonk links hipBLAS, not hipBLASLt, so it gets no tables either.
+    ${lib.optionalString (isHip && !isNemochonk) ''
       PYTHONDONTWRITEBYTECODE=1 ${python}/bin/python3 ${src}/tools/packaging/stage_tuning.py --stage $out/bin --archs "${archString}" --rocm ${rocm.hipblaslt}
     ''}
     # The card is only known at start, so the wrapper asks the server's own chooser which shipped table fits.

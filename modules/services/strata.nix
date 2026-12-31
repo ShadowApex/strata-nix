@@ -26,7 +26,8 @@ let
 
   # The by-name packages take their pins as arguments rather than importing them, so building the default
   # package here means passing them in. The GGUF model lines run the packs from the strata-tools pin; the
-  # Qwen4-35B-A3B package runs no pack and needs none.
+  # Qwen4-35B-A3B package runs no pack and needs none; the NemoChonk package ships its raw .strata pack and
+  # takes no arguments.
   strataLlamaCpp = import ../../pkgs/by-name/st/strata/llama.cpp.nix {
     inherit (pkgs) fetchurl stdenvNoCC;
   };
@@ -51,6 +52,10 @@ let
     QWEN4_35B_A3B_ULTRA = {
       package = "strata-model-qwen4-35b-a3b-ultra";
       family = "qwen4";
+    };
+    NEMOCHONK_NANO_95B_A7B_ULTRA = {
+      package = "strata-model-nemochonk-nano-95b-a7b-ultra";
+      family = "nemochonk";
     };
     Q2_0 = {
       package = "strata-model-q2-0";
@@ -79,6 +84,7 @@ let
   };
   family = modelPackages.${cfg.model}.family;
   qwen4 = family == "qwen4";
+  nemochonk = family == "nemochonk";
 
   # The longest context the model was trained on. Past it the rotary angles have to be rescaled, and
   # setup.py's answer is yarn at the final-over-trained factor.
@@ -124,8 +130,8 @@ let
           --argjson model '${builtins.toJSON cfg.modelName}' \
           --argjson roles '${builtins.toJSON cfg.gpuRoles}' \
           --argjson ctx '${builtins.toJSON cfg.maxContext}' \
-          --arg ctxflag '--max-context' \
-          --argjson rope '${if qwen4 then "false" else "true"}' \
+          --arg ctxflag '${if nemochonk then "--ctx" else "--max-context"}' \
+          --argjson rope '${if qwen4 || nemochonk then "false" else "true"}' \
           --argjson trained '${toString trainedContext}' \
           --argjson ready '${builtins.toJSON cfg.engineReady}' \
           --from-file ${./strata-service-config.jq} > $out
@@ -190,7 +196,7 @@ in
           mtp
           ;
         model = pkgs.callPackage ../../pkgs/by-name/st/${modelPackages.${cfg.model}.package}/package.nix (
-          if qwen4 then qwen4ModelArgs else strataModelArgs
+          if qwen4 then qwen4ModelArgs else if nemochonk then { } else strataModelArgs
         );
       };
       description = "The Strata package to serve: the engines, the two picture readers and the server, assembled
@@ -242,27 +248,31 @@ in
       example = "IQ3_S";
       description = "Which model to serve. It picks the model package the default package is assembled over -
         pkgs/by-name/st/strata-model-<size>/, carrying that size's pinned files (the pack and tokenizer cut
-        from the GGUF shards, or the Qwen4 .strata file with its PLE table, MTP sidecar and tokenizer) - so
-        switching size keeps the engines and both picture readers cached. QWEN4_35B_A3B_BALANCED wants a 24 GB card
-        (on a smaller one the experts that do not fit run from system RAM) and ~37 GB of disk; QWEN4_35B_A3B_ULTRA,
-        the best quality of the two, wants a card of 32 GB or more and ~40 GB of disk; the older sizes
-        want IQ2_XS 48 GB of RAM, IQ3_XXS 60, IQ3_S 62, Gyro-S 27.6 and Gyro-M 35 of VRAM and RAM together. The
-        DSV41_* sizes are not offered: the engine package builds no strata-dsv41. To serve a model package the
-        flake does not carry, set services.strata.package to one assembled over it.";
+        from the GGUF shards, the Qwen4 .strata file with its PLE table, MTP sidecar and tokenizer, or the
+        NemoChonk .strata pack with its DMTP5 draft shard and raw tokenizer) - so switching size keeps the
+        engines cached. QWEN4_35B_A3B_BALANCED wants a 24 GB card (on a smaller one the experts that do not
+        fit run from system RAM) and ~37 GB of disk; QWEN4_35B_A3B_ULTRA, the best quality of the two, wants
+        a card of 32 GB or more and ~40 GB of disk; the older sizes want IQ2_XS 48 GB of RAM, IQ3_XXS 60,
+        IQ3_S 62, Gyro-S 27.6 and Gyro-M 35 of VRAM and RAM together; NEMOCHONK_NANO_95B_A7B_ULTRA is the
+        Mistral 5 NemoChonk-Nano-95B-A7B Ultra: ~52 GB of disk, 16 GB of RAM the minimum (the engine plans
+        the video-memory / RAM / SSD tiers by itself at start), served by the strata-nemochonk engine, and no
+        picture readers. The DSV41_* sizes are not offered: the engine package builds no strata-dsv41. To
+        serve a model package the flake does not carry, set services.strata.package to one assembled over
+        it.";
     };
 
     mtp = lib.mkOption {
       type = types.nullOr types.package;
       default =
-        if qwen4 then
+        if qwen4 || nemochonk then
           null
         else
           pkgs.callPackage ../../pkgs/by-name/st/strata-mtp/package.nix strataModelArgs;
       description = "The MTP draft layer the engine speculates with (pkgs/by-name/st/strata-mtp/). It is
         size-independent, so switching services.strata.model keeps it cached, and it is used for the Flash-Next
         and Gyro sizes only: the Qwen4-35B-A3B builds draft from the MTP sidecar their own model package
-        carries, so the default is null for them rather than fetching ~55 GB the engine
-        never reads.";
+        carries, and the NemoChonk build drafts from the DMTP5 shard its own model package carries, so the
+        default is null for them rather than fetching ~55 GB the engine never reads.";
     };
 
     port = lib.mkOption {
@@ -404,12 +414,13 @@ in
       default = null;
       example = 32768;
       description = "The context window in tokens: how much one request can hold (the conversation, the files,
-        the tool output). Null: the package's own - 131072 for the Qwen4-35B-A3B, Flash-Next and Gyro sizes. It
-        rewrites the context flag (--max-context) inside the package's own argument list and leaves the rest as
-        they are, so it composes with services.strata.engineArgs, which it is applied after. Past the 262144
-        positions the model was trained on, the Flash-Next and Gyro sizes also get yarn rope scaling, as
-        setup.py writes it; an explicit --rope-scaling in engineArgs is left alone. A Qwen4 size gets no rope
-        scaling - the model is native to 1048576 positions and no rope flags are ever added for it.";
+        the tool output). Null: the package's own - 131072 for every size. It rewrites the context flag
+        (--max-context, or --ctx for a NemoChonk size) inside the package's own argument list and leaves the
+        rest as they are, so it composes with services.strata.engineArgs, which it is applied after. Past the
+        262144 positions the model was trained on, the Flash-Next and Gyro sizes also get yarn rope scaling,
+        as setup.py writes it; an explicit --rope-scaling in engineArgs is left alone. A Qwen4 or NemoChonk
+        size gets no rope scaling - both are native to 1048576 positions and no rope flags are ever added
+        for them.";
     };
 
     engineReady = lib.mkOption {
@@ -417,9 +428,10 @@ in
       default = null;
       example = 7200;
       description = "How long the server waits for the engine to say READY before it stops waiting (the config's
-        `engine_ready_s`). Null: the package's own - the server's 900, which fits every family this flake serves at
-        v0.2.46. Raise it on a slow disk; STRATA_ENGINE_READY_S in services.strata.env does the same thing, and 0
-        there waits for ever. The wait only delays the first request - it never cancels the load.";
+        `engine_ready_s`). Null: the package's own - the server's 900 for the main engine's families; a
+        NemoChonk config names none and the server raises its own window to 1800 for that family. Raise it on
+        a slow disk; STRATA_ENGINE_READY_S in services.strata.env does the same thing, and 0 there waits for
+        ever. The wait only delays the first request - it never cancels the load.";
     };
 
     engineArgs = lib.mkOption {

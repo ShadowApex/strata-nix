@@ -1,5 +1,5 @@
 {
-  description = "Strata: an OpenAI- and Anthropic-compatible model server on one GPU plus system RAM (Linux; AMD via ROCm from nixpkgs by default, NVIDIA via cudaPackages with backend = \"cuda\"); the engine package is assembled over a model package (the Qwen4-35B-A3B Strata builds, and the older GSQ-RCO, Gyro and DeepSeek-V4.1-Flash sizes) and an MTP draft-layer package, every download a pinned fetchurl";
+  description = "Strata: an OpenAI- and Anthropic-compatible model server on one GPU plus system RAM (Linux; AMD via ROCm from nixpkgs by default, NVIDIA via cudaPackages with backend = \"cuda\"); the engine package is assembled over a model package (the Qwen4-35B-A3B and Mistral 5 NemoChonk-Nano-95B-A7B Strata builds, and the older GSQ-RCO, Gyro and DeepSeek-V4.1-Flash sizes) and an MTP draft-layer package, every download a pinned fetchurl";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
@@ -53,9 +53,12 @@
       # One package per model size (pkgs/by-name/st/strata-model-<size>/): its GGUF shards, the pack cut from
       # shard 1 with the tokenizer derived from its metadata, and the family's image encoder - or, for the
       # Qwen4-35B-A3B builds (Balanced and Ultra), the .strata file itself with the PLE table and the MTP
-      # sidecar, converted for the main engine at build time (v0.2.34 dropped strata-q4-lite). Keyed by
-      # package name, which is also the flake output name (`nix build .#strata-model-qwen4-35b-a3b-ultra`).
-      # Each carries its payload description in passthru.strata.
+      # sidecar, converted for the main engine at build time (v0.2.34 dropped strata-q4-lite) - or, for the
+      # NemoChonk-Nano-95B-A7B Ultra build, the .strata pack with the DMTP5 draft shard and the raw
+      # tokenizer folder, which the strata-nemochonk engine reads as it is (no conversion at build time).
+      # Keyed by package name, which is also the flake output name
+      # (`nix build .#strata-model-nemochonk-nano-95b-a7b-ultra`). Each carries its payload description in
+      # passthru.strata.
       # The older sizes stay in the tree but are not flake outputs, so nothing builds or downloads them;
       # uncomment a line to build its payload again (the DSV41_* sets additionally need an engine with
       # strata-dsv41, which no package in this flake builds).
@@ -72,11 +75,15 @@
         #strata-model-ds4-ud-q8-k-xl = pkgs.callPackage ./pkgs/by-name/st/strata-model-ds4-ud-q8-k-xl/package.nix ds4ModelArgs;
         strata-model-qwen4-35b-a3b-balanced = pkgs.callPackage ./pkgs/by-name/st/strata-model-qwen4-35b-a3b-balanced/package.nix qwen4ModelArgs;
         strata-model-qwen4-35b-a3b-ultra = pkgs.callPackage ./pkgs/by-name/st/strata-model-qwen4-35b-a3b-ultra/package.nix qwen4ModelArgs;
+        # NemoChonk needs no tools pin: the raw .strata pack ships as it is and the server converts the
+        # tokenizer at start.
+        strata-model-nemochonk-nano-95b-a7b-ultra = pkgs.callPackage ./pkgs/by-name/st/strata-model-nemochonk-nano-95b-a7b-ultra/package.nix { };
       };
 
       # The MTP draft layer for the Flash-Next and Gyro sizes: size-independent, pinned to the original
       # checkpoint's shards and the tools pin. The Qwen4 family drafts from the sidecar its own model package
-      # carries, so it is given no mtp.
+      # carries, and NemoChonk drafts from the DMTP5 shard its own model package carries, so both are given
+      # no mtp.
       mtp = pkgs.callPackage ./pkgs/by-name/st/strata-mtp/package.nix modelArgs;
 
       # The engine and its assembly (pkgs/by-name/st/strata/package.nix: the source pin, the build, the
@@ -93,7 +100,7 @@
         model: backend:
         pkgs.callPackage ./pkgs/by-name/st/strata/package.nix {
           inherit model backend;
-          mtp = if (model.passthru.strata.family or "") == "qwen4" then null else mtp;
+          mtp = if (model.passthru.strata.family or "") == "qwen4" || (model.passthru.strata.family or "") == "nemochonk" then null else mtp;
         };
       strata = strataFor models.strata-model-qwen4-35b-a3b-balanced "hip";
       # the same assembly built for NVIDIA (CUDA): sm targets by default, see cudaArchs
